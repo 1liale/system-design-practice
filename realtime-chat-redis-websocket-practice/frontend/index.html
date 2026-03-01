@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Realtime Chat Lab Client</title>
+    <style>
+      :root {
+        --bg: #efeae2;
+        --panel: #ffffff;
+        --muted: #667781;
+        --header: #202c33;
+        --outgoing: #d9fdd3;
+        --incoming: #ffffff;
+        --typing: #d9fdd3;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        padding: 24px 12px;
+        font-family: "Segoe UI", Arial, sans-serif;
+        background: #f0f2f5;
+      }
+
+      .app {
+        max-width: 860px;
+        margin: 0 auto;
+        border: 1px solid #d9d9d9;
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--panel);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+      }
+
+      .topbar {
+        background: var(--header);
+        color: #fff;
+        padding: 12px 14px;
+      }
+
+      .title {
+        font-size: 16px;
+        font-weight: 600;
+      }
+
+      .status {
+        margin-top: 4px;
+        font-size: 12px;
+        color: #d1d7db;
+      }
+
+      .controls {
+        display: grid;
+        grid-template-columns: 1fr 1fr auto auto;
+        gap: 8px;
+        padding: 10px;
+        border-bottom: 1px solid #e8e8e8;
+      }
+
+      input,
+      button {
+        border-radius: 8px;
+        border: 1px solid #d0d7de;
+        padding: 10px 12px;
+        font-size: 14px;
+      }
+
+      button {
+        background: #008069;
+        color: #fff;
+        border: none;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      button[disabled] {
+        cursor: not-allowed;
+        opacity: 0.55;
+      }
+
+      .chat {
+        height: 430px;
+        background: var(--bg);
+        padding: 14px;
+        overflow-y: auto;
+      }
+
+      .bubble-row {
+        display: flex;
+        margin-bottom: 10px;
+      }
+
+      .bubble-row.self {
+        justify-content: flex-end;
+      }
+
+      .bubble {
+        max-width: 72%;
+        border-radius: 10px;
+        padding: 8px 10px;
+        line-height: 1.35;
+        box-shadow: 0 1px 0 rgba(0, 0, 0, 0.05);
+      }
+
+      .bubble.incoming {
+        background: var(--incoming);
+      }
+
+      .bubble.outgoing {
+        background: var(--outgoing);
+      }
+
+      .sender {
+        font-size: 11px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+
+      .text {
+        font-size: 14px;
+        color: #111b21;
+        word-break: break-word;
+      }
+
+      .meta {
+        margin-top: 5px;
+        font-size: 11px;
+        color: var(--muted);
+        text-align: right;
+      }
+
+      .system {
+        text-align: center;
+        color: var(--muted);
+        font-size: 12px;
+        margin: 8px 0;
+      }
+
+      .typing-text {
+        display: inline-flex;
+        gap: 2px;
+        align-items: center;
+      }
+
+      .dot {
+        width: 4px;
+        height: 4px;
+        border-radius: 999px;
+        background: #6b7880;
+        opacity: 0.35;
+        animation: blink 1.2s infinite ease-in-out;
+      }
+
+      .dot:nth-child(2) {
+        animation-delay: 0.15s;
+      }
+
+      .dot:nth-child(3) {
+        animation-delay: 0.3s;
+      }
+
+      @keyframes blink {
+        0%, 80%, 100% {
+          opacity: 0.35;
+        }
+        40% {
+          opacity: 1;
+        }
+      }
+
+      .composer {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 8px;
+        padding: 10px;
+        border-top: 1px solid #ececec;
+        background: #fff;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="topbar">
+        <div class="title">Realtime Chat Lab</div>
+        <div class="status" id="status">Status: disconnected</div>
+      </div>
+
+      <div class="controls">
+        <input id="roomId" placeholder="room_id" value="general" />
+        <input id="userId" placeholder="user_id" value="user1" />
+        <button id="connectBtn">Connect</button>
+        <button id="disconnectBtn" disabled>Disconnect</button>
+      </div>
+
+      <div class="chat" id="chat"></div>
+
+      <div class="composer">
+        <input id="messageInput" placeholder="Type a message" />
+        <button id="sendBtn" disabled>Send</button>
+      </div>
+    </div>
+
+    <script>
+      let ws = null;
+      let typingStopTimer = null;
+      let typingActive = false;
+      let firstKeystrokeSent = false;
+      const messageIds = new Set();
+      const typingBubbleMap = new Map();
+
+      const statusEl = document.getElementById("status");
+      const chatEl = document.getElementById("chat");
+      const roomInput = document.getElementById("roomId");
+      const userInput = document.getElementById("userId");
+      const messageInput = document.getElementById("messageInput");
+      const connectBtn = document.getElementById("connectBtn");
+      const disconnectBtn = document.getElementById("disconnectBtn");
+      const sendBtn = document.getElementById("sendBtn");
+      const API_BASE = (() => {
+        const fromQuery = new URLSearchParams(window.location.search).get("api");
+        if (fromQuery) {
+          return fromQuery.replace(/\/$/, "");
+        }
+        return "http://localhost:8001";
+      })();
+
+      function currentUser() {
+        return userInput.value.trim();
+      }
+
+      function isConnected() {
+        return ws && ws.readyState === WebSocket.OPEN;
+      }
+
+      function updateButtons() {
+        const connected = isConnected();
+        sendBtn.disabled = !connected;
+        disconnectBtn.disabled = !connected;
+        connectBtn.disabled = connected;
+      }
+
+      function formatTime(iso) {
+        if (!iso) return "";
+        const date = new Date(iso);
+        return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      }
+
+      function scrollToBottom() {
+        chatEl.scrollTop = chatEl.scrollHeight;
+      }
+
+      function renderSystem(text) {
+        const el = document.createElement("div");
+        el.className = "system";
+        el.textContent = text;
+        chatEl.appendChild(el);
+        scrollToBottom();
+      }
+
+      function renderMessageBubble({ sender, text, ts, id }) {
+        if (id && messageIds.has(id)) {
+          return;
+        }
+        if (id) {
+          messageIds.add(id);
+        }
+
+        const row = document.createElement("div");
+        const isSelf = sender === currentUser();
+        row.className = `bubble-row ${isSelf ? "self" : ""}`;
+
+        const bubble = document.createElement("div");
+        bubble.className = `bubble ${isSelf ? "outgoing" : "incoming"}`;
+
+        if (!isSelf) {
+          const senderEl = document.createElement("div");
+          senderEl.className = "sender";
+          senderEl.textContent = sender;
+          bubble.appendChild(senderEl);
+        }
+
+        const textEl = document.createElement("div");
+        textEl.className = "text";
+        textEl.textContent = text;
+        bubble.appendChild(textEl);
+
+        const metaEl = document.createElement("div");
+        metaEl.className = "meta";
+        metaEl.textContent = formatTime(ts);
+        bubble.appendChild(metaEl);
+
+        row.appendChild(bubble);
+        chatEl.appendChild(row);
+        scrollToBottom();
+      }
+
+      function renderTypingBubble(sender) {
+        if (!sender || sender === currentUser() || typingBubbleMap.has(sender)) {
+          return;
+        }
+        const row = document.createElement("div");
+        row.className = "bubble-row";
+        row.dataset.typingSender = sender;
+
+        const bubble = document.createElement("div");
+        bubble.className = "bubble incoming";
+
+        const senderEl = document.createElement("div");
+        senderEl.className = "sender";
+        senderEl.textContent = sender;
+        bubble.appendChild(senderEl);
+
+        const typingText = document.createElement("div");
+        typingText.className = "text typing-text";
+        typingText.innerHTML = 'typing<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+        bubble.appendChild(typingText);
+
+        row.appendChild(bubble);
+        chatEl.appendChild(row);
+        typingBubbleMap.set(sender, row);
+        scrollToBottom();
+      }
+
+      function removeTypingBubble(sender) {
+        const row = typingBubbleMap.get(sender);
+        if (!row) {
+          return;
+        }
+        row.remove();
+        typingBubbleMap.delete(sender);
+      }
+
+      function normalizeMessageId(message) {
+        if (message?.payload?.id) {
+          return message.payload.id;
+        }
+        return null;
+      }
+
+      function handleIncomingEvent(message) {
+        const type = message?.type;
+        const sender = message?.sender;
+
+        if (type === "message") {
+          if (sender) {
+            removeTypingBubble(sender);
+          }
+          renderMessageBubble({
+            sender: sender || "unknown",
+            text: message?.payload?.text || "",
+            ts: message?.payload?.created_at || message?.ts,
+            id: normalizeMessageId(message),
+          });
+          return;
+        }
+
+        if (type === "typing.started" && sender && sender !== currentUser()) {
+          renderTypingBubble(sender);
+          return;
+        }
+
+        if (type === "typing.stopped" && sender && sender !== currentUser()) {
+          removeTypingBubble(sender);
+          return;
+        }
+
+        if (type === "keystroke.first" && sender && sender !== currentUser()) {
+          renderTypingBubble(sender);
+          return;
+        }
+
+        if (type === "system") {
+          const action = message?.payload?.action;
+          const actor = message?.payload?.user_id || "User";
+          if (action === "joined") {
+            renderSystem(`${actor} joined`);
+            return;
+          }
+          if (action === "left") {
+            removeTypingBubble(actor);
+            renderSystem(`${actor} left`);
+            return;
+          }
+        }
+
+        if (type === "error") {
+          renderSystem(`Error: ${message?.payload?.message || "Unknown error"}`);
+          return;
+        }
+
+        // Ignore unhandled event types in UI (no debug noise).
+      }
+
+      async function loadHistory(roomId) {
+        const url = `${API_BASE}/rooms/${encodeURIComponent(roomId)}/messages?limit=50`;
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`History fetch failed: ${response.status}`);
+        }
+        const history = await response.json();
+        for (const item of history) {
+          handleIncomingEvent(
+            {
+              type: "message",
+              room_id: item.room_id,
+              sender: item.sender,
+              ts: item.created_at,
+              payload: {
+                id: item.id,
+                text: item.text,
+                created_at: item.created_at,
+              },
+            }
+          );
+        }
+      }
+
+      function sendTypingStartedIfNeeded() {
+        if (!isConnected() || typingActive) {
+          return;
+        }
+        ws.send(JSON.stringify({ type: "typing.started", payload: {} }));
+        typingActive = true;
+      }
+
+      function sendTypingStopped() {
+        if (!isConnected() || !typingActive) {
+          return;
+        }
+        ws.send(JSON.stringify({ type: "typing.stopped", payload: {} }));
+        typingActive = false;
+        firstKeystrokeSent = false;
+      }
+
+      function scheduleTypingStop() {
+        if (typingStopTimer) {
+          clearTimeout(typingStopTimer);
+        }
+        typingStopTimer = setTimeout(() => {
+          sendTypingStopped();
+        }, 700);
+      }
+
+      async function connect() {
+        const roomId = roomInput.value.trim();
+        const userId = userInput.value.trim();
+        if (!roomId || !userId) {
+          renderSystem("room_id and user_id are required.");
+          return;
+        }
+
+        if (ws && ws.readyState <= WebSocket.OPEN) {
+          ws.close();
+        }
+
+        chatEl.innerHTML = "";
+        messageIds.clear();
+        typingBubbleMap.clear();
+        statusEl.textContent = "Status: loading history...";
+        updateButtons();
+
+        try {
+          await loadHistory(roomId);
+        } catch (err) {
+          renderSystem(`History preload failed: ${err.message}`);
+        }
+
+        const url = `ws://localhost:8001/ws/${encodeURIComponent(roomId)}/${encodeURIComponent(userId)}`;
+        ws = new WebSocket(url);
+        statusEl.textContent = "Status: connecting...";
+        updateButtons();
+
+        ws.onopen = () => {
+          statusEl.textContent = "Status: connected";
+          updateButtons();
+          renderSystem(`Connected as ${userId}`);
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data);
+            handleIncomingEvent(msg);
+          } catch {
+            renderSystem(`Raw message: ${event.data}`);
+          }
+        };
+
+        ws.onerror = () => {
+          statusEl.textContent = "Status: error";
+          renderSystem("WebSocket error.");
+        };
+
+        ws.onclose = () => {
+          statusEl.textContent = "Status: disconnected";
+          updateButtons();
+          typingActive = false;
+          firstKeystrokeSent = false;
+          for (const sender of typingBubbleMap.keys()) {
+            removeTypingBubble(sender);
+          }
+          if (typingStopTimer) {
+            clearTimeout(typingStopTimer);
+            typingStopTimer = null;
+          }
+          renderSystem("Disconnected.");
+        };
+      }
+
+      function disconnect() {
+        sendTypingStopped();
+        if (ws) {
+          ws.close();
+        }
+      }
+
+      function sendMessage() {
+        if (!isConnected()) {
+          return;
+        }
+        const text = messageInput.value.trim();
+        if (!text) {
+          return;
+        }
+        ws.send(JSON.stringify({ type: "message", payload: { text } }));
+        messageInput.value = "";
+        sendTypingStopped();
+      }
+
+      function onMessageInput() {
+        if (!isConnected()) {
+          return;
+        }
+        const text = messageInput.value.trim();
+        if (!text) {
+          sendTypingStopped();
+          return;
+        }
+        sendTypingStartedIfNeeded();
+        if (!firstKeystrokeSent) {
+          ws.send(JSON.stringify({ type: "keystroke.first", payload: {} }));
+          firstKeystrokeSent = true;
+        }
+        scheduleTypingStop();
+      }
+
+      connectBtn.addEventListener("click", connect);
+      disconnectBtn.addEventListener("click", disconnect);
+      sendBtn.addEventListener("click", sendMessage);
+      messageInput.addEventListener("input", onMessageInput);
+      messageInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          sendMessage();
+        }
+      });
+
+      updateButtons();
+    </script>
+  </body>
+</html>

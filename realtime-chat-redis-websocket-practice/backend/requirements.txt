@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+redis
+celery
+pydantic-settings
+sqlalchemy
+asyncpg
+alembic
