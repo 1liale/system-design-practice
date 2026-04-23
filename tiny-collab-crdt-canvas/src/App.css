@@ -1,0 +1,9 @@
+.block-selected {
+  outline: 2px solid rgb(59 130 246);
+  outline-offset: 2px;
+}
+
+.block-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
